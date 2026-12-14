@@ -74,7 +74,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 class GoToSocialWebfingerIT
 {
     private static final String IMAGE =
-        System.getProperty("gotosocial.image", "superseriousbusiness/gotosocial:0.17.0");
+        System.getProperty("gotosocial.image", "superseriousbusiness/gotosocial:0.22.6");
 
     private static final String HOST = "localhost";
 
@@ -117,7 +117,10 @@ class GoToSocialWebfingerIT
             IMAGE));
         assertTrue(!containerId.isEmpty(), "Failed to start GoToSocial container");
 
-        waitForLog("listening on", 120);
+        // GoToSocial first serves a maintenance page (HTTP 503) while it runs its database migrations, and logs
+        // "listening on" for it. The real router logs the same line once the workers, including the scheduler, are
+        // started.
+        waitForLog("started scheduler", "listening on", 120);
 
         // The account is what WebFinger resolves; create it in the running instance (shares the SQLite file).
         ProcessResult create = run(180, "docker", "exec", containerId,
@@ -199,13 +202,14 @@ class GoToSocialWebfingerIT
         return lines[lines.length - 1].trim();
     }
 
-    private static void waitForLog(String needle, int timeoutSeconds) throws Exception
+    private static void waitForLog(String marker, String needle, int timeoutSeconds) throws Exception
     {
         long deadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(timeoutSeconds);
         ProcessResult logs = null;
         while (System.currentTimeMillis() < deadline) {
             logs = run(20, "docker", "logs", containerId);
-            if (logs.output.contains(needle)) {
+            int markerIndex = logs.output.indexOf(marker);
+            if (markerIndex >= 0 && logs.output.indexOf(needle, markerIndex) >= 0) {
                 return;
             }
             Thread.sleep(1000);
@@ -215,9 +219,9 @@ class GoToSocialWebfingerIT
             "status={{.State.Status}} exitCode={{.State.ExitCode}} oomKilled={{.State.OOMKilled}}", containerId);
         ProcessResult stats = run(30, "docker", "stats", "--no-stream", containerId);
         throw new IllegalStateException(String.format(
-            "Timed out after %ds waiting for GoToSocial log line [%s]%nContainer state: %s%nContainer stats:%n%s%n"
-                + "docker logs (exit code %d):%n%s",
-            timeoutSeconds, needle, state.output.trim(), stats.output.trim(), logs.exitCode, logs.output));
+            "Timed out after %ds waiting for GoToSocial log line [%s] after [%s]%nContainer state: %s%n"
+                + "Container stats:%n%s%ndocker logs (exit code %d):%n%s",
+            timeoutSeconds, needle, marker, state.output.trim(), stats.output.trim(), logs.exitCode, logs.output));
     }
 
     private static String docker(String... args) throws Exception
